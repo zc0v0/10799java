@@ -567,21 +567,27 @@ class GamePanel extends JPanel implements KeyListener, MouseListener, MouseMotio
             if (enemy.isAttacking()) {
                 double distance = player.getDistanceTo(enemy);
                 
-                if (distance < enemy.getAttackRange()) {
-                    if (focusIntensity > 0.3f && enemy.isInCriticalWindow()) {
+                if (enemy.isInCriticalWindow()) {
+                    if (focusIntensity > 0.2f) {
                         isPerfectDodge = true;
-                        flashCharge = Math.min(100, flashCharge + 20);
+                        flashCharge = Math.min(100, flashCharge + 25);
                         createFlashEffect(player.getX(), player.getY());
                         enemy.interruptAttack();
-                    } else if (!isPerfectDodge) {
+                    }
+                }
+                
+                if (enemy.isAttackJustHit() && !isPerfectDodge) {
+                    if (distance < enemy.getAttackRange()) {
                         player.takeDamage(1);
                         createHitEffect(player.getX(), player.getY());
-                        enemy.resetAttack();
+                        enemy.markAttacked();
                         
                         if (player.getHealth() <= 0) {
                             mainFrame.showGameOver(score, wave);
                             return;
                         }
+                    } else {
+                        enemy.markAttacked();
                     }
                 }
             }
@@ -590,14 +596,17 @@ class GamePanel extends JPanel implements KeyListener, MouseListener, MouseMotio
     }
     
     private void performShutterAttack() {
-        if (focusIntensity < 0.3f) return;
+        if (focusIntensity < 0.2f) return;
         
         createShutterEffect();
         
         float focusRange = player.getFocusRange() * focusIntensity;
+        float attackAngle = player.getAttackAngle();
         boolean killedAny = false;
+        int killCount = 0;
         
-        for (Enemy enemy : enemies) {
+        for (int i = enemies.size() - 1; i >= 0; i--) {
+            Enemy enemy = enemies.get(i);
             double distance = player.getDistanceTo(enemy);
             if (distance > focusRange) continue;
             
@@ -608,21 +617,29 @@ class GamePanel extends JPanel implements KeyListener, MouseListener, MouseMotio
             double angleDiff = Math.abs(angleToEnemy - player.getLookAngle());
             if (angleDiff > Math.PI) angleDiff = 2 * Math.PI - angleDiff;
             
-            if (angleDiff < Math.PI / 6) {
+            if (angleDiff < attackAngle / 2) {
                 if (enemy.isInCriticalWindow()) {
                     enemy.kill();
                     score += 200 * enemy.getLevel();
                     createFocusKillEffect(enemy.getX(), enemy.getY());
                     killedAny = true;
-                } else if (distance < 100) {
+                    killCount++;
+                    player.heal(2);
+                } else {
                     enemy.takeDamage(1);
                     createHitEffect(enemy.getX(), enemy.getY());
                     if (enemy.isDead()) {
                         createDeathParticles(enemy.getX(), enemy.getY(), enemy.getColor());
                         score += 100 * enemy.getLevel();
+                        killCount++;
+                        player.heal(1);
                     }
                 }
             }
+        }
+        
+        if (killCount > 0) {
+            flashCharge = Math.min(100, flashCharge + killCount * 5);
         }
         
         focusIntensity = 0f;
@@ -858,8 +875,9 @@ class GamePanel extends JPanel implements KeyListener, MouseListener, MouseMotio
             g2d.setColor(new Color(200, 240, 255, (int)(focusIntensity * 150)));
             g2d.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10, new float[]{10, 5}, 0));
             
-            double leftAngle = lookAngle - Math.PI / 6;
-            double rightAngle = lookAngle + Math.PI / 6;
+            double halfAngle = player.getAttackAngle() / 2;
+            double leftAngle = lookAngle - halfAngle;
+            double rightAngle = lookAngle + halfAngle;
             int leftX = x + (int)(Math.cos(leftAngle) * range);
             int leftY = y + (int)(Math.sin(leftAngle) * range);
             int rightX = x + (int)(Math.cos(rightAngle) * range);
@@ -868,7 +886,7 @@ class GamePanel extends JPanel implements KeyListener, MouseListener, MouseMotio
             g2d.drawLine(x, y, leftX, leftY);
             g2d.drawLine(x, y, rightX, rightY);
             g2d.drawArc(x - (int)range, y - (int)range, (int)range*2, (int)range*2,
-                (int)(-rightAngle * 180 / Math.PI), (int)(Math.PI / 3 * 180 / Math.PI));
+                (int)(-rightAngle * 180 / Math.PI), (int)(player.getAttackAngle() * 180 / Math.PI));
             
             g2d.setFont(ShutterHero.getChineseFont(Font.BOLD, 18));
             g2d.setColor(new Color(100, 200, 255, 200));
@@ -1031,15 +1049,17 @@ class Player {
     private int health, maxHealth;
     private double lookAngle;
     private float focusRange;
+    private float attackAngle;
     private final int speed = 5;
     
     public Player(int startX, int startY) {
         x = startX;
         y = startY;
-        health = 5;
-        maxHealth = 5;
+        health = 8;
+        maxHealth = 8;
         lookAngle = 0;
-        focusRange = 250;
+        focusRange = 400;
+        attackAngle = (float)Math.PI / 3;
     }
     
     public void move(int dx, int dy) {
@@ -1058,6 +1078,10 @@ class Player {
         health -= amount;
     }
     
+    public void heal(int amount) {
+        health = Math.min(maxHealth, health + amount);
+    }
+    
     public double getDistanceTo(Entity other) {
         double dx = x - other.getX();
         double dy = y - other.getY();
@@ -1070,6 +1094,7 @@ class Player {
     public int getMaxHealth() { return maxHealth; }
     public double getLookAngle() { return lookAngle; }
     public float getFocusRange() { return focusRange; }
+    public float getAttackAngle() { return attackAngle; }
 }
 
 class Enemy extends Entity {
@@ -1084,13 +1109,14 @@ class Enemy extends Entity {
     private int criticalWindowEnd;
     private boolean isStunned;
     private int stunTimer;
+    private boolean hasAttacked;
     
     public Enemy(int x, int y, int level) {
         super(x, y);
         this.level = level;
         maxHealth = 2 + level;
         health = maxHealth;
-        speed = 1.0 + level * 0.25;
+        speed = 0.8 + level * 0.2;
         
         if (level == 1) {
             color = new Color(180, 80, 80);
@@ -1106,11 +1132,12 @@ class Enemy extends Entity {
         
         isAttacking = false;
         attackTimer = 0;
-        attackWindup = 80 + level * 15;
-        criticalWindowStart = attackWindup - 25;
-        criticalWindowEnd = attackWindup - 8;
+        attackWindup = 100 + level * 20;
+        criticalWindowStart = attackWindup - 40;
+        criticalWindowEnd = attackWindup - 5;
         isStunned = false;
         stunTimer = 0;
+        hasAttacked = false;
     }
     
     public void update(Player player) {
@@ -1126,21 +1153,31 @@ class Enemy extends Entity {
         double dy = player.getY() - y;
         double distance = Math.sqrt(dx * dx + dy * dy);
         
-        if (distance > 80) {
+        if (distance > 60) {
             x += (dx / distance) * speed;
             y += (dy / distance) * speed;
         } else if (!isAttacking) {
             isAttacking = true;
             attackTimer = 0;
+            hasAttacked = false;
         }
         
         if (isAttacking) {
             attackTimer++;
-            if (attackTimer >= attackWindup + 15) {
+            if (attackTimer >= attackWindup + 20) {
                 isAttacking = false;
                 attackTimer = 0;
+                hasAttacked = false;
             }
         }
+    }
+    
+    public boolean isAttackJustHit() {
+        return isAttacking && attackTimer == attackWindup && !hasAttacked;
+    }
+    
+    public void markAttacked() {
+        hasAttacked = true;
     }
     
     public boolean isInCriticalWindow() {
@@ -1187,7 +1224,7 @@ class Enemy extends Entity {
     public Color getColor() { return color; }
     public boolean isAttacking() { return isAttacking; }
     public boolean isStunned() { return isStunned; }
-    public int getAttackRange() { return 100 + level * 10; }
+    public int getAttackRange() { return 70 + level * 5; }
 }
 
 class Entity {
